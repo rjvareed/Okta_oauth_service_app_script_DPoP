@@ -226,5 +226,5 @@ Then send the final curl API get request with the DPoP bound access token as the
 ```
 curl --request GET --url "$okta_domain/api/v1/apps/" --header "Accept: application/json" --header "Authorization: DPoP $dpop_bound_at" --header "DPoP: $dpop_proof_jwt" --header "Content-Type: application/x-www-form-urlencoded" --data "redirect_uri=$okta_domain/app/"
 ```
-4. 
+
 Let me know if you run into any issues.
