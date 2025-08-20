@@ -1,5 +1,9 @@
 # Purpose
 
+This is a continuation of [this](https://github.com/rjvareed/Okta_oauth_service_app_script) project, but it implements DPoP
+
+Based on this guide: https://developer.okta.com/docs/guides/dpop/oktaresourceserver/main/
+
 I've been instructed to implement an Okta app that makes API calls, instead of just using an entire org API token. This is better because it is not tied to a single user. Also allows more security since the token is bound to OAuth scopes (here it will only be able to read apps through `okta.apps.read`). Essentially the script will do the equivalent of the following curl request
 `curl -X GET "https://{YourOktaDomain}/api/v1/apps/" --header "Accept: application/json" --header "Content-Type: application/json" --header "Authorization: SSWS {YourApiToken}"` but through an OAuth client credentials grant
 
@@ -51,13 +55,9 @@ Click `Save`
 
 Click `Save` again / confirm
 
-Under `General Settings`, click `Edit` and uncheck `Require Demonstrating Proof of Possession (DPoP) header in token requests`
-
-Click `Save`
-
 Next to `Client ID` at the top, copy and paste the client ID into the `client_id` field in the okta.json file in the project's root directory e.g. `  "client_id": "0oau3zlvasdGrN9Pa697cd",`
 
-Copy the okta domain and make sure `okta_domain` field in the okta.json file is set to your Okta domain's full url e.g. `  "okta_domain": "https://integrator-6273166.okta.com",`
+Copy the okta domain and make sure `okta_domain` field in the okta.json file is set to your Okta domain's full url e.g. `  "okta_domain": "https://{YourOktaDomain}.com",`
 
 Select the `Okta API Scopes` tab and click `Grant` on `okta.apps.read`
 
@@ -67,12 +67,164 @@ Select the Role `Application Administrator` then click `Save Changes`. You can a
 
 Run the script in the script's root directory `./script.sh`
 
-TODO: Check: Is DPoP (Demonstrating Proof of Possession) necessary / more secure? How can you implement it?
-
 # High level overview of flow
-1. Generate a signed JWT. This JWT will last for 300 seconds.
-2. Make a post request to https://{YourOktaDomain}/oauth2/v1/token with the JWT as the client_assertion url parameter
-3. The response will be given as JSON with an access_token parameter. This access token should last for 300 seconds. Save that access token.
-4. Make the final get request to https://{YourOktaDomain}/api/v1/apps/ with the header "Authorization: Bearer {YourAccessToken}"
+1. Generate a signed JWT:
+```
+{
+  "alg": "RS256",
+  "kid": "J92plIXysXRBOCe8MgGsNAsduirfLGqbeF4pNdr_Bgk",
+  "typ": "JWT"
+}
+{
+  "iss": "0oau6ycr7bp6khCyA697",
+  "sub": "0oau6ycr7bp6khCyA697",
+  "aud": "https://{YourOktaDomain}.com/oauth2/v1/token",
+  "iat": 1755703611,
+  "exp": 1755703911,
+  "jti": "9fc08a73-f397-40f5-a482-7b6a35c67343"
+}
+```
+Generate a signed DPoP token:
+```
+{
+  "alg": "RS256",
+  "jwk": {
+    "alg": "RS256",
+    "e": "AQAB",
+    "kid": "J92plIXysXRBOCe8MgGsNAsduirfLGqbeF4pNdr_Bgk",
+    "kty": "RSA",
+    "n": "phug2vkolAwKiBhC5ekXj8lVNcNFPY3_Tf4kKD__jLYpiwVXM61K-X65dZjvjZxBqKDScmWzuO3l4eorGzO19ktVTlfTP1E2cKxNB7OBmhy1OzbnnBpsUNnpyghAAfzILGPw_tm4fI2bvn8eThvfu_aqKc_jmRz_-2HRz6t9vub8dR4JWrBLVLUxjbkuTyEA94wFKifQbWM4aJAiyR07KO0kxBfY50CglU3ybrpXLbtpdY5TiFN2R6hMSlTTGl6BMUNAKxih3eQTKfZ_E5eGP440g3n9wDktrjZUmBE7BYUZbHIhJ95anioRsE4jw51QbpTIAhEJzfnVffyrnaHqoQ",
+    "use": "sig"
+  },
+  "typ": "dpop+jwt"
+}
+{
+  "iat": 1755703611,
+  "htm": "POST",
+  "htu": "https://{YourOktaDomain}.com/oauth2/v1/token"
+}
+```
 
+2. Make a post request to https://{YourOktaDomain}/oauth2/v1/token with the signed base64 encoded JWT as the client_assertion url parameter and the signed base64 encoded DPoP token as the DPoP header
+
+```curl -i --location --request POST "$okta_domain/oauth2/v1/token" --header "Accept: application/json" --header "Content-Type: application/x-www-form-urlencoded" --header "DPoP: $dpop" --data-urlencode "grant_type=client_credentials" --data-urlencode "scope=okta.apps.read" --data-urlencode "client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer" --data-urlencode "client_assertion=$jwt"```
+
+3. The server will respond with HTTP/2 400 and give a dpop-nonce as a header
+Server response:
+```
+HTTP/2 400 
+...
+...
+dpop-nonce: tT6kpT3FdXZNeW3FlJKrvlipNpYvQrK9
+x-content-type-options: nosniff
+strict-transport-security: max-age=315360000; includeSubDomains
+
+{"error":"use_dpop_nonce","error_description":"Authorization server requires nonce in DPoP proof."}
+```
+
+4. You are now to generate a new DPoP token with this nonce as a field
+```
+{
+  "alg": "RS256",
+  "jwk": {
+    "alg": "RS256",
+    "e": "AQAB",
+    "kid": "J92plIXysXRBOCe8MgGsNAsduirfLGqbeF4pNdr_Bgk",
+    "kty": "RSA",
+    "n": "phug2vkolAwKiBhC5ekXj8lVNcNFPY3_Tf4kKD__jLYpiwVXM61K-X65dZjvjZxBqKDScmWzuO3l4eorGzO19ktVTlfTP1E2cKxNB7OBmhy1OzbnnBpsUNnpyghAAfzILGPw_tm4fI2bvn8eThvfu_aqKc_jmRz_-2HRz6t9vub8dR4JWrBLVLUxjbkuTyEA94wFKifQbWM4aJAiyR07KO0kxBfY50CglU3ybrpXLbtpdY5TiFN2R6hMSlTTGl6BMUNAKxih3eQTKfZ_E5eGP440g3n9wDktrjZUmBE7BYUZbHIhJ95anioRsE4jw51QbpTIAhEJzfnVffyrnaHqoQ",
+    "use": "sig"
+  },
+  "typ": "dpop+jwt"
+}
+{
+  "iat": 1755703612,
+  "htm": "POST",
+  "htu": "https://{YourOktaDomain}.com/oauth2/v1/token",
+  "nonce": "tT6kpT3FdXZNeW3FlJKrvlipNpYvQrK9",
+  "jti": "ecad3890-c4f0-43ae-b32c-5f2a0107771d"
+}
+```
+As well as generate a completely new JWT
+```
+{
+  "alg": "RS256",
+  "kid": "J92plIXysXRBOCe8MgGsNAsduirfLGqbeF4pNdr_Bgk",
+  "typ": "JWT"
+}
+{
+  "iss": "0oau6ycr7bp6khCyA697",
+  "sub": "0oau6ycr7bp6khCyA697",
+  "aud": "https://{YourOktaDomain}.com/oauth2/v1/token",
+  "iat": 1755703612,
+  "exp": 1755703912,
+  "jti": "24a45b41-d7f3-4ca5-9220-238bbb00b4ea"
+}
+```
+and send another post request to https://{YourOktaDomain}/oauth2/v1/token with the new signed base64 encoded JWT as the client_assertion url parameter and the new signed base64 encoded DPoP token as the DPoP header
+```curl --location --request POST "$okta_domain/oauth2/v1/token" --header "Accept: application/json" --header "Content-Type: application/x-www-form-urlencoded" --header "DPoP: $dpop2" --data-urlencode "grant_type=client_credentials" --data-urlencode "scope=okta.apps.read" --data-urlencode "client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer" --data-urlencode "client_assertion=$jwt2"```
+
+5. The server will now respond with a new DPoP bound access token:
+```
+Response:
+{"token_type":"DPoP","expires_in":3600,"access_token":"eyJraWQiOiJlR0VGdEFmMmlBU0pFNTVuRnZScU8xbnRRN3ZPS1R4RkxEa3BmenJQMnlZIiwidHlwIjoiYXBwbGljYXRpb24vb2t0YS1pbnRlcm5hbC1hdCtqd3QiLCJhbGciOiJSUzI1NiJ9.eyJ2ZXIiOjEsImp0aSI6IkFULk1FV3NZWmlaX202MG9Vb2NzVlA5YWJTMkYwekplRTBmakxnNmgxTEVpQTgiLCJpc3MiOiJodHRwczovL2ludGVncmF0b3ItNjI3MzE2Ni5va3RhLmNvbSIsImF1ZCI6Imh0dHBzOi8vaW50ZWdyYXRvci02MjczMTY2Lm9rdGEuY29tIiwic3ViIjoiMG9hdTZ5Y3I3YnA2a2hDeUE2OTciLCJpYXQiOjE3NTU3MDM2MTIsImV4cCI6MTc1NTcwNzIxMiwiY2lkIjoiMG9hdTZ5Y3I3YnA2a2hDeUE2OTciLCJzY3AiOlsib2t0YS5hcHBzLnJlYWQiXSwiY25mIjp7ImprdCI6Il9JS29VcHV5bGdLX0NJNWE2ajgzalRmY1BodWJOTkVodFN1bm14VEEycHMifX0.YUr0Vj5abwvxJDS4Eh8nxTYl-6V1SO8_YXoDJVxcLaajfnHZoDx689fw-nNLZftMruRI17YC06LB4i-UDomZd1nbfNZ3rgAJ2JeQmigiUvYO4ITQWw-FEYNXQ7yk_LoC1wN5--V7-c1SqawurguJ6manEgDjOOuCoace-yQPtCW7wpcOVMhsihBGxexQrN6I72-XvslwIlxdldGjkloRnkN5VviiHTXlasIBjX2_S_Wn1W79lsN0qraDIl78XVWmMGyFnNcARVDEhq53VITG_buOWGHwDesQj1JDp-IqW-iyrRckV4epy1G2kV3oGabZP2zY7cZrKZRxBpp7_WQPqw","scope":"okta.apps.read"}
+```
+
+(encoded as)
+```
+{
+  "kid": "eGEFtAf2iASJE55nFvRqO1ntQ7vOKTxFLDkpfzrP2yY",
+  "typ": "application/okta-internal-at+jwt",
+  "alg": "RS256"
+}
+{
+  "ver": 1,
+  "jti": "AT.MEWsYZiZ_m60oUocsVP9abS2F0zJeE0fjLg6h1LEiA8",
+  "iss": "https://{YourOktaDomain}.com",
+  "aud": "https://{YourOktaDomain}.com",
+  "sub": "0oau6ycr7bp6khCyA697",
+  "iat": 1755703612,
+  "exp": 1755707212,
+  "cid": "0oau6ycr7bp6khCyA697",
+  "scp": [
+    "okta.apps.read"
+  ],
+  "cnf": {
+    "jkt": "_IKoUpuylgK_CI5a6j83jTfcPhubNNEhtSunmxTA2ps"
+  }
+}
+```
+
+Generate an ath which is the url base64 encoded sha256 hash of the DPoP bound access token
+
+```ath:gjbmMW5pVqb_J0hLFPxns3MlMy8mAKDzujV4SdZBYQA```
+
+Generate a new DPoP proof JWT, with the ath as one of the fields:
+```
+{
+  "alg": "RS256",
+  "jwk": {
+    "alg": "RS256",
+    "e": "AQAB",
+    "kid": "J92plIXysXRBOCe8MgGsNAsduirfLGqbeF4pNdr_Bgk",
+    "kty": "RSA",
+    "n": "phug2vkolAwKiBhC5ekXj8lVNcNFPY3_Tf4kKD__jLYpiwVXM61K-X65dZjvjZxBqKDScmWzuO3l4eorGzO19ktVTlfTP1E2cKxNB7OBmhy1OzbnnBpsUNnpyghAAfzILGPw_tm4fI2bvn8eThvfu_aqKc_jmRz_-2HRz6t9vub8dR4JWrBLVLUxjbkuTyEA94wFKifQbWM4aJAiyR07KO0kxBfY50CglU3ybrpXLbtpdY5TiFN2R6hMSlTTGl6BMUNAKxih3eQTKfZ_E5eGP440g3n9wDktrjZUmBE7BYUZbHIhJ95anioRsE4jw51QbpTIAhEJzfnVffyrnaHqoQ",
+    "use": "sig"
+  },
+  "typ": "dpop+jwt"
+}
+{
+  "iat": 1755703613,
+  "htm": "GET",
+  "htu": "https://{YourOktaDomain}.com/api/v1/apps/",
+  "ath": "gjbmMW5pVqb_J0hLFPxns3MlMy8mAKDzujV4SdZBYQA",
+  "jti": "4b939467-ede9-40d8-eecb-1973bdf90c38"
+}
+```
+
+Then send the final curl API get request with the DPoP bound access token as the Authorization header and the DPoP proof JWT as the DPoP header
+
+```
+curl --request GET --url "$okta_domain/api/v1/apps/" --header "Accept: application/json" --header "Authorization: DPoP $dpop_bound_at" --header "DPoP: $dpop_proof_jwt" --header "Content-Type: application/x-www-form-urlencoded" --data "redirect_uri=$okta_domain/app/"
+```
+4. 
 Let me know if you run into any issues.
